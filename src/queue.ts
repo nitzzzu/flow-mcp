@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { HOME_DIR } from "./chrome.js";
 
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
@@ -11,6 +14,8 @@ export interface SceneParams {
   model?: string;
   aspect_ratio?: string;
   variants?: number;
+  // the finished tile's name in Flow, for '@<title>' mentions; default '<project>-scene-NN'
+  title?: string;
   first_frame?: string;
   first_frame_at?: number;
   last_frame?: string;
@@ -61,11 +66,20 @@ export type JobRunner = (job: Job) => Promise<string[]>;
 // randomised pause between them.
 const PAUSE_MIN_MS = Number(process.env.FLOW_MCP_PAUSE_MIN_S ?? 25) * 1000;
 const PAUSE_MAX_MS = Number(process.env.FLOW_MCP_PAUSE_MAX_S ?? 70) * 1000;
+// Kept on disk so a restarted server still waits out the pause.
+const LAST_FINISHED_FILE = join(HOME_DIR, "last-finished");
+const readLastFinished = () => {
+  try {
+    return Number(readFileSync(LAST_FINISHED_FILE, "utf8")) || 0;
+  } catch {
+    return 0;
+  }
+};
 
 export class JobQueue {
   private jobs = new Map<string, Job>();
   private working = false;
-  private lastFinished = 0;
+  private lastFinished = readLastFinished();
   pausedReason: string | null = null;
 
   constructor(private runner: JobRunner) {}
@@ -149,6 +163,12 @@ export class JobQueue {
         }
         job.finishedAt = new Date().toISOString();
         this.lastFinished = Date.now();
+        try {
+          mkdirSync(HOME_DIR, { recursive: true });
+          writeFileSync(LAST_FINISHED_FILE, String(this.lastFinished));
+        } catch {
+          // pacing then falls back to this process only
+        }
       }
     } finally {
       this.working = false;
