@@ -225,6 +225,7 @@ async function errorReason(page: Page): Promise<string> {
     .catch(() => "");
 }
 const POLICY = /polic|violat|prominent|safety|not allowed|guideline/i;
+const UNUSUAL = /unusual activity/i;
 
 // Flow's Retry replaces the failed tile with a fresh render of the same prompt and settings, free of charge.
 // Tiles produced by Agent mode only offer Delete, so the button may not be there at all.
@@ -356,6 +357,10 @@ async function waitForNewMedia(page: Page, before: string[], count: number, time
         ? " Flow thinks a face in this scene looks like a real, well-known person, usually one from an uploaded photo or a character made from one. Retrying will not change that: use a character drawn from a description (flow_character with `describe`) instead."
         : " Retrying the same prompt will not change that.";
       throw new Error(`Flow refused this generation on policy grounds: "${reason}" Nothing was charged.${hint}`);
+    }
+    // Flow's automated-traffic check: retrying at once only makes it worse.
+    if (UNUSUAL.test(reason)) {
+      throw new Error(`Flow flagged the session for unusual activity and did not generate: "${reason}" Nothing was charged. Stop generating for a while (an hour or more), use Flow by hand meanwhile, then try again.`);
     }
     if (retriesLeft > 0) {
       retriesLeft--;
@@ -637,13 +642,46 @@ export async function attachAsset(page: Page, opener: Locator, assetName: string
 const composerBox = (page: Page) => page.locator("flow-project-page flow-prompt-box .ProseMirror").first();
 
 async function typePrompt(page: Page, prompt: string): Promise<void> {
+  // A character page has a composer too: only the project grid takes a prompt.
+  if (!/^\/project\/[0-9a-f-]{36}\/?$/.test(new URL(page.url()).pathname)) {
+    throw new Error(`The Flow window left the project grid (now on ${new URL(page.url()).pathname}), so nothing was typed or generated. Leave the Flow window alone while a job runs, then retry.`);
+  }
   const box = composerBox(page);
   await box.click();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Delete");
-  // Enter submits in Flow, so the prompt goes in as a single line.
-  await page.keyboard.type(prompt.replace(/\s*\n+\s*/g, " ").trim(), { delay: 8 });
+  // Enter submits in Flow, so the prompt goes in as a single line. "@Name" after a space becomes a mention chip.
+  const parts = prompt.replace(/\s*\n+\s*/g, " ").trim().split(/(?<=^|\s)@([A-Za-z0-9][\w-]*)/);
+  for (const [i, part] of parts.entries()) {
+    if (i % 2 === 0) {
+      if (part) await page.keyboard.type(part, { delay: 8 });
+    } else await typeMention(page, part);
+  }
   await pause(page, 500);
+}
+
+// Types "@", picks the name from Flow's asset menu and checks a mention chip appeared.
+async function typeMention(page: Page, name: string): Promise<void> {
+  const chips = composerBox(page).locator("span.mention-chip");
+  const before = await chips.count();
+  const list = page.getByRole("listbox", { name: "Asset list" });
+  await page.keyboard.type("@", { delay: 8 });
+  await list.waitFor({ state: "visible", timeout: 8000 }).catch(() => {
+    throw new Error(`Typing "@" before "${name}" did not open Flow's asset menu. Nothing was generated.`);
+  });
+  await page.keyboard.type(name, { delay: 20 });
+  await pause(page, 1500);
+  const option = list.getByRole("option", { name: new RegExp(`^${escapeRe(name)}(?![\\w-])`, "i") }).first();
+  if (!(await option.isVisible().catch(() => false))) {
+    await page.keyboard.press("Escape");
+    throw new Error(`@${name}: no character or asset of that name in this Flow project (flow_assets, flow_characters). Nothing was generated.`);
+  }
+  await option.click();
+  const add = page.getByRole("button", { name: "Add to prompt", exact: true });
+  if (await add.waitFor({ state: "visible", timeout: 1500 }).then(() => true, () => false)) await add.click({ timeout: 3000 }).catch(() => {});
+  await list.waitFor({ state: "hidden", timeout: 10_000 });
+  if ((await chips.count()) <= before) throw new Error(`@${name} was picked but no mention chip appeared in the prompt. Nothing was generated.`);
+  await pause(page, 300);
 }
 
 export type DownloadQuality = "original" | "upscaled";
@@ -1308,7 +1346,7 @@ export async function runGeneration(job: Job): Promise<string[]> {
     // Flow names clips itself and reuses those names, so two takes of one scene come back identically titled and
     // neither can be found by name afterwards. Renaming each finished tile to the scene's own file stem makes every
     // later lookup - download, continue, assemble - unambiguous. Best effort: a failed rename must not lose the clip.
-    const newTitle = `${basename(s.output_dir)}-${label}`;
+    const newTitle = s.title ? (fresh.length > 1 ? `${s.title}-v${i + 1}` : s.title) : `${basename(s.output_dir)}-${label}`;
     const renamed = await renameTile(page, mediaTile(page, id), newTitle).catch(() => false);
     if (renamed) job.note = [job.note, `renamed in Flow to ${newTitle}`].filter(Boolean).join(" · ");
     await pause(page, 800);
@@ -1430,7 +1468,7 @@ async function savePortrait(page: Page, name: string): Promise<string> {
 // Opens an existing character and restyles its portrait in place (Nano Banana, free) instead of making a new one.
 // Without a change it only saves the character's current portrait: for a look changed by hand in Flow, or an edit whose
 // portrait never reached disk.
-export async function editCharacter(name: string, change?: string, job?: Job): Promise<{ name: string; portrait?: string; note?: string }> {
+export async function editCharacter(name: string, change?: string, job?: Job, turnaround = false): Promise<{ name: string; portrait?: string; note?: string }> {
   const state = await getFlowState();
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
@@ -1457,7 +1495,10 @@ export async function editCharacter(name: string, change?: string, job?: Job): P
     await page.keyboard.press("Backspace");
     // The character editor always draws a wide 16:9 picture (1376x768), whatever shape the portrait was. Told only "make
     // his coat red", it filled the frame with three Pips side by side (2026-10-02), so every edit pins a single figure.
-    const told = `${change.replace(/\s*\n+\s*/g, " ").trim().replace(/[.\s]*$/, ".")} Exactly one ${name} in the picture: never add copies of ${name} or extra poses side by side.`;
+    const pin = turnaround
+      ? `A turnaround sheet of ${name}: the same person three times side by side, full body, front view, three-quarter view and side view, evenly spaced, nobody else.`
+      : `Exactly one ${name} in the picture: never add copies of ${name} or extra poses side by side.`;
+    const told = `${change.replace(/\s*\n+\s*/g, " ").trim().replace(/[.\s]*$/, ".")} ${pin}`;
     await page.keyboard.type(told, { delay: 8 });
     await pause(page, 600);
     const start = page.getByRole("button", { name: "Start generation" });
@@ -1504,7 +1545,7 @@ export async function listAssets(): Promise<FlowAsset[]> {
 }
 
 // Downloads media that already exists in the project, matched by (the start of) its title.
-export async function downloadAsset(name: string, targetStem: string, quality: DownloadQuality): Promise<string[]> {
+export async function downloadAsset(name: string, targetStem: string, quality?: DownloadQuality): Promise<string[]> {
   const state = await getFlowState();
   if (!state.signedIn || !state.inProject) throw new Error(state.hint);
   const page = await getFlowPage();
@@ -1513,7 +1554,7 @@ export async function downloadAsset(name: string, targetStem: string, quality: D
   const found = (await scanGrid(page, (assets) => assets.some(matches))).find(matches);
   if (!found) throw new Error(`No asset whose title starts with "${name}". Use flow_assets to list titles.`);
   if (found.kind === "scene") return downloadScene(page, found, targetStem);
-  return downloadTile(page, tileOf(page, found), targetStem, quality);
+  return downloadTile(page, tileOf(page, found), targetStem, quality ?? (found.kind === "image" ? "upscaled" : "original"));
 }
 
 // Moves one item in the open project to Flow's Trash. Flow keeps it there with Restore and Delete permanently, so this

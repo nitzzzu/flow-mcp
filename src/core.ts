@@ -19,7 +19,7 @@ const words = (s: string) => s.split(/[^a-z0-9]+/i).filter((w) => w.length > 3).
 export const projectDir = (project: string) => resolve(OUTPUT_ROOT, project.replace(/[^\w.-]+/g, "_"));
 
 const sceneSchema = z.object({
-  prompt: z.string().min(1).describe("Full English prompt for one clip: action, shot and camera move, location, style, light, sound."),
+  prompt: z.string().min(1).describe("Full English prompt for one clip: action, shot and camera move, location, style, light, sound. Write '@Name' (after a space) to link a character or asset of the project inline, as Flow's own @ menu does, e.g. '@Anna sits at @Cafe'."),
   type: z.enum(["video", "image"]).default("video"),
   model: z
     .string()
@@ -50,7 +50,7 @@ const sceneSchema = z.object({
     .describe(
       "Reference media: absolute image paths, or 'asset:<title>' for media or characters already in the Flow project. Flow's COMPOSER takes references OR first/last frames on a video scene, never both, so with frames set these are skipped and the job says so. Flow itself can do both via agent mode (save the last frame, Animate it, then add the character).",
     ),
-  download_quality: z.enum(["original", "upscaled"]).optional().describe("'upscaled' fetches 1080p video / 2K image (free, slower). Default original."),
+  download_quality: z.enum(["original", "upscaled"]).optional().describe("'upscaled' fetches 1080p video / 2K image (free, slower). Default: upscaled for images, original for video."),
   retries: z.number().int().min(0).max(3).default(1).describe("Automatic retries when Flow itself reports the generation failed."),
   technique: z.string().optional().describe("Id from flow_techniques (e.g. 'orbit-360'); its exact phrase is appended to the prompt. One per scene."),
   on_screen_text: z
@@ -70,6 +70,12 @@ const sceneSchema = z.object({
     .boolean()
     .optional()
     .describe("Continue the previous scene in this call: its last frame becomes this scene's first frame. Not valid on the first scene or together with first_frame."),
+  title: z
+    .string()
+    .regex(/^[A-Za-z0-9][\w-]*$/)
+    .max(60)
+    .optional()
+    .describe("Name the finished tile gets in Flow, e.g. 'Booth' for a set, so later prompts mention it as '@Booth' and reference it as 'asset:Booth'. Letters, digits, '-' and '_'. Default '<project>-scene-NN'."),
 });
 
 // Raw shapes double as MCP input schemas and, wrapped in z.object, as HTTP body validators.
@@ -135,7 +141,7 @@ export const shapes = {
   download: {
     project: z.string().min(1).describe("Local folder name under the output root."),
     assets: z.array(z.string().min(1)).max(30).default([]).describe("Titles (or title prefixes) from flow_assets, in the order they should be numbered."),
-    quality: z.enum(["original", "upscaled"]).default("original"),
+    quality: z.enum(["original", "upscaled"]).optional().describe("Default: upscaled (2K) for images, original for video."),
     collection: z
       .string()
       .min(1)
@@ -381,6 +387,10 @@ export const shapes = {
   characters: {},
   character_edit: {
     name: z.string().min(1).describe("Character to change, as listed by flow_characters."),
+    turnaround: z
+      .boolean()
+      .optional()
+      .describe("Draw the character as a turnaround sheet: the same person three times, front, three-quarter and side, full body. Default one figure."),
     change: z
       .string()
       .min(1)
@@ -582,6 +592,7 @@ export class LocalCore implements Core {
       jobs.push(
         this.queue.add({
           ...scene,
+          download_quality: scene.download_quality ?? (scene.type === "image" ? "upscaled" : undefined),
           prompt: `${textFirst}${scene.prompt.trim().replace(/\.?$/, ".")}${phrase ? ` ${phrase}` : ""}${lock}${inherit}${textLast}`,
           chain_from: chain_previous ? jobs[i - 1].id : undefined,
           reference_from: reference_previous ? jobs[i - 1].id : undefined,
@@ -823,9 +834,9 @@ export class LocalCore implements Core {
     return { ...made, use_as: `asset:${a.name}` };
   }
 
-  async character_edit({ name, change, look }: Args<"character_edit">) {
+  async character_edit({ name, change, look, turnaround }: Args<"character_edit">) {
     if (this.queue.busy) throw new Error(BUSY);
-    const out = await editCharacter(name, change);
+    const out = await editCharacter(name, change, undefined, turnaround);
     // Every scene that references the character quotes this description in its character lock, so it has to describe
     // the NEW look - "deep navy coat" left in it would argue with a portrait whose coat is now red.
     if (look) rememberCharacter(name, look);
