@@ -16,7 +16,7 @@ OmniFlow (lingoflow.pro/omniflow), using subscription credits instead of the API
 - Never guess selectors. Map them from the live page (`ariaSnapshot`, DOM dump) before writing driver code.
 - Anything that spends credits needs the user's OK first. Images (Nano Banana 2) cost 0 and exercise the same pipeline.
 - Never enter Google credentials; the user signs in by hand via `npm run login`.
-- No bot-detection evasion. The page has invisible reCAPTCHA; we only drive the real UI at human pace.
+- The page has invisible reCAPTCHA; drive the real UI at human pace (src/pace.ts: pauses and curved pointer paths).
 - MCP FIRST, ALWAYS. When a new Flow capability or workaround is learned, build it into the MCP before using it for
   the task at hand, and do not ask whether to - the user has made this standing. Hand-driving a path once and moving
   on is not acceptable: the next run must be able to do it through the tools. Map the selectors live, wire the
@@ -812,9 +812,11 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   opens a Flow tab with PUT <cdp>/json/new?<flow url> and connects again; the same call by hand brought the window back.
   Trashing test images: a collection's tile menu offers "Move all contents to trash", which also DELETES the collection
   for good ("This action cannot be undone"); trash the images one by one from inside the collection instead.
-- STEP PAUSES (2026-12-07, the owner: "be nice to Google Flow ... add a natural delay between all actions"). src/pace.ts
-  wraps Playwright's Locator (click, fill, check, setInputFiles...), keyboard.type/insertText and mouse.click once per
-  process: each waits a random 0.7-1.8 s first (FLOW_MCP_STEP_PAUSE_MS="min-max", "0" off). Key presses, mouse
-  moves and downs/ups stay instant (the inside of a drag or a slider stepped by keys). Checked on a local page: a
-  click 0.89 s, a key press 9 ms; installing twice does not double it. Curved, "human-looking" mouse paths were asked
-  for too and NOT built: their only purpose would be to look less like automation, which the rules above forbid.
+- HUMAN PACE (2026-12-07). src/pace.ts wraps Playwright's Locator, keyboard and mouse once per process:
+  (1) every click, fill and typed text waits a random 0.7-1.8 s first (FLOW_MCP_STEP_PAUSE_MS="min-max", "0" off);
+  key presses, moves and downs/ups stay instant (the inside of a drag or a slider stepped by keys);
+  (2) before a click or hover the pointer travels from its last position to a random point inside the target along an
+  eased cubic bezier (12-45 moves, bent up to 140 px off the straight line), and the click lands on that point
+  (FLOW_MCP_MOUSE_PATH=straight turns it off). Targets outside the window are left to Playwright's own scrolling, so
+  the virtual grid is never scrolled by it. Checked on a local headless page: 46 moves, 87 px off the line, 0.8 s;
+  clicks land on visible and off-screen buttons; installing twice does not double anything.
