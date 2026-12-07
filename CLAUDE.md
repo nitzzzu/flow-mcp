@@ -812,3 +812,9 @@ The preview tool could not read the project while it lived in ~/Desktop; check t
   opens a Flow tab with PUT <cdp>/json/new?<flow url> and connects again; the same call by hand brought the window back.
   Trashing test images: a collection's tile menu offers "Move all contents to trash", which also DELETES the collection
   for good ("This action cannot be undone"); trash the images one by one from inside the collection instead.
+- STEP PAUSES (2026-12-07, the owner: "be nice to Google Flow ... add a natural delay between all actions"). src/pace.ts
+  wraps Playwright's Locator (click, fill, check, setInputFiles...), keyboard.type/insertText and mouse.click once per
+  process: each waits a random 0.7-1.8 s first (FLOW_MCP_STEP_PAUSE_MS="min-max", "0" off). Key presses, mouse
+  moves and downs/ups stay instant (the inside of a drag or a slider stepped by keys). Checked on a local page: a
+  click 0.89 s, a key press 9 ms; installing twice does not double it. Curved, "human-looking" mouse paths were asked
+  for too and NOT built: their only purpose would be to look less like automation, which the rules above forbid.
